@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Riddle Game - GrokLab</title>
+    
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    
+    <!-- Babel for JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Fonte Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;800&display=swap" rel="stylesheet">
+
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #111827; /* Dark background */
+            color: white;
+        }
+        /* Animação suave para feedback */
+        .fade-in {
+            animation: fadeIn 0.5s ease-in;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        // --- Componentes UI ---
+
+        const Header = () => (
+            <header className="w-full p-4 flex justify-center items-center gap-3 border-b border-gray-800 bg-gray-900/50 backdrop-blur">
+                <img 
+                    src="https://i.imgur.com/WsPFkdc.png" 
+                    alt="Logo GrokLab" 
+                    className="h-10 w-10 object-contain rounded-lg hover:scale-105 transition-transform"
+                />
+                <span className="text-xl font-bold tracking-wide text-white uppercase">Riddle</span>
+            </header>
+        );
+
+        const Footer = () => (
+            <footer className="w-full p-6 flex justify-center items-center text-gray-500 text-sm border-t border-gray-800 mt-auto">
+                <a 
+                    href="https://www.instagram.com/groklab/" 
+                    target="_blank" 
+                    rel="noopener noreferrer"
+                    className="flex items-center gap-2 text-blue-400 hover:text-blue-300 font-bold transition-colors"
+                >
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect x="2" y="2" width="20" height="20" rx="5" ry="5"></rect>
+                        <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"></path>
+                        <line x1="17.5" y1="6.5" x2="17.51" y2="6.5"></line>
+                    </svg>
+                    @groklab
+                </a>
+            </footer>
+        );
+
+        // --- Lógica Principal ---
+
+        const App = () => {
+            // States: home, loading, start_screen, playing, won, error
+            const [gameState, setGameState] = useState('home'); 
+            const [levels, setLevels] = useState([]);
+            const [currentLevelIndex, setCurrentLevelIndex] = useState(0);
+            const [errorMsg, setErrorMsg] = useState('');
+            const [shareUrl, setShareUrl] = useState('');
+            const [linkCopied, setLinkCopied] = useState(false);
+            
+            // Estado exclusivo para o botão de gerar link na home
+            const [generatedLink, setGeneratedLink] = useState('');
+            const [isValidating, setIsValidating] = useState(false);
+
+            // Ao carregar, verifica se tem ID na URL (Modo Jogador)
+            useEffect(() => {
+                const params = new URLSearchParams(window.location.search);
+                const sheetId = params.get('id');
+                if (sheetId) {
+                    // Se tem ID, carrega como jogador
+                    loadGameForPlayer(sheetId);
+                }
+            }, []);
+
+            // Função simples para converter CSV em Array de Objetos
+            const parseCSV = (csvText) => {
+                const rows = csvText.split('\n').map(row => row.trim()).filter(row => row.length > 0);
+                const dataRows = rows.slice(1); // Remove header
+                
+                return dataRows.map(row => {
+                    const regex = /,(?=(?:(?:[^"]*"){2})*[^"]*$)/; 
+                    const cols = row.split(regex).map(cell => cell.replace(/^"|"$/g, '').trim());
+                    
+                    return {
+                        fase: cols[0],
+                        titulo: cols[1],
+                        imagem: cols[2],
+                        legenda: cols[3],
+                        resposta: cols[4]
+                    };
+                }).filter(level => level.resposta); 
+            };
+
+            const extractSheetID = (url) => {
+                const regex = /spreadsheets\/d\/([a-zA-Z0-9-_]+)/;
+                const match = url.match(regex);
+                return match ? match[1] : null;
+            };
+
+            // Função BLINDADA de busca e validação da planilha
+            const fetchAndParseSheet = async (sheetId) => {
+                // Estratégia: Usar a API AllOrigins com formato JSON para evitar erros de rede (Network Error)
+                // E usar o endpoint GVIZ do Google que é mais permissivo que o export simples
+                const timestamp = Date.now();
+                
+                const attempts = [
+                    {
+                        // Método 1: GVIZ via AllOrigins (JSON Wrapper) - O mais estável
+                        url: `https://api.allorigins.win/get?disableCache=true&url=${encodeURIComponent(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&t=${timestamp}`)}`,
+                        name: 'AllOrigins GVIZ',
+                        extractor: async (response) => {
+                            const json = await response.json();
+                            return json.contents; // O conteúdo CSV está dentro da propriedade contents
+                        }
+                    },
+                    {
+                        // Método 2: Export via AllOrigins (JSON Wrapper)
+                        url: `https://api.allorigins.win/get?disableCache=true&url=${encodeURIComponent(`https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&t=${timestamp}`)}`,
+                        name: 'AllOrigins Export',
+                        extractor: async (response) => {
+                            const json = await response.json();
+                            return json.contents;
+                        }
+                    },
+                    {
+                        // Método 3: Fallback direto via CorsProxy (se os acima falharem)
+                        url: `https://corsproxy.io/?${encodeURIComponent(`https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&t=${timestamp}`)}`,
+                        name: 'CorsProxy',
+                        extractor: async (response) => {
+                            return await response.text();
+                        }
+                    }
+                ];
+
+                let lastError = null;
+
+                for (const attempt of attempts) {
+                    const controller = new AbortController();
+                    const timeoutId = setTimeout(() => controller.abort(), 15000); // 15s timeout
+
+                    try {
+                        console.log(`Tentando conectar via: ${attempt.name}`);
+                        const response = await fetch(attempt.url, { signal: controller.signal });
+                        clearTimeout(timeoutId);
+                        
+                        if (!response.ok) throw new Error(`Status ${response.status}`);
+
+                        // Extrai o texto CSV dependendo do método (JSON ou Texto puro)
+                        const text = await attempt.extractor(response);
+                        
+                        if (!text) throw new Error("Conteúdo vazio recebido.");
+
+                        // Validação: se vier HTML, é erro (página de login ou erro do google)
+                        if (text.trim().startsWith('<!DOCTYPE html') || text.includes('<html')) {
+                             throw new Error("Conteúdo HTML recebido em vez de dados");
+                        }
+
+                        const parsedLevels = parseCSV(text);
+
+                        if (parsedLevels.length === 0) {
+                            throw new Error("Planilha vazia ou formato inválido");
+                        }
+                        
+                        // SUCESSO!
+                        return parsedLevels;
+
+                    } catch (err) {
+                        console.warn(`Falha na tentativa ${attempt.name}:`, err);
+                        lastError = err;
+                        // Continua para a próxima tentativa do loop
+                    }
+                }
+
+                // Se chegou aqui, todas as tentativas falharam
+                throw new Error("Não foi possível carregar a planilha. Verifique se ela está 'Publicada na Web' (Arquivo > Compartilhar > Publicar na web) e se o link está correto.");
+            };
+
+            // Carregamento para o JOGADOR (via URL)
+            const loadGameForPlayer = async (sheetId) => {
+                setGameState('loading');
+                setErrorMsg('');
+                
+                try {
+                    const levelsData = await fetchAndParseSheet(sheetId);
+                    setLevels(levelsData);
+                    setShareUrl(window.location.href); // URL atual já é a de compartilhamento
+                    setGameState('start_screen'); // Vai para a tela de introdução
+                    setCurrentLevelIndex(0);
+                } catch (err) {
+                    console.error(err);
+                    setGameState('error');
+                    setErrorMsg(err.message === 'Failed to fetch' 
+                        ? 'Erro de conexão. Verifique sua internet ou o link da planilha.' 
+                        : err.message);
+                }
+            };
+
+            // Validação para o CRIADOR (via Form)
+            const handleUrlSubmit = async (e) => {
+                e.preventDefault();
+                const url = e.target.sheetUrl.value;
+                const id = extractSheetID(url);
+                
+                if (!id) {
+                    alert("Link inválido. Certifique-se de que é um link do Google Sheets.");
+                    return;
+                }
+
+                setIsValidating(true);
+                setGeneratedLink(''); // Limpa link anterior se houver
+                
+                try {
+                    // Apenas valida se os dados existem, não inicia o jogo
+                    await fetchAndParseSheet(id);
+                    
+                    // Se sucesso, gera o link
+                    const newUrl = `${window.location.protocol}//${window.location.host}${window.location.pathname}?id=${id}`;
+                    setGeneratedLink(newUrl);
+                    setShareUrl(newUrl); // Salva para uso futuro se necessário
+                    
+                } catch (err) {
+                    alert(`Erro: ${err.message}`);
+                } finally {
+                    setIsValidating(false);
+                }
+            };
+
+            const handleCorrectAnswer = () => {
+                if (currentLevelIndex + 1 < levels.length) {
+                    setCurrentLevelIndex(prev => prev + 1);
+                } else {
+                    setGameState('won');
+                }
+            };
+
+            const restartGame = () => {
+                setCurrentLevelIndex(0);
+                setGameState('start_screen'); // AGORA VOLTA PARA A TELA INICIAL DO JOGADOR
+                setLinkCopied(false);
+            };
+
+            const handleCopyLink = (urlToCopy) => {
+                navigator.clipboard.writeText(urlToCopy).then(() => {
+                    setLinkCopied(true);
+                    setTimeout(() => setLinkCopied(false), 3000);
+                });
+            };
+
+            return (
+                <div className="min-h-screen flex flex-col bg-gray-900 text-white">
+                    <Header />
+                    
+                    <main className="flex-grow flex flex-col items-center justify-center p-4 w-full max-w-4xl mx-auto">
+                        
+                        {/* TELA INICIAL (CRIADOR) */}
+                        {gameState === 'home' && (
+                            <div className="text-center space-y-8 fade-in w-full max-w-lg">
+                                <h1 className="text-4xl md:text-5xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-purple-500">
+                                    Bem-vindo ao Riddle!
+                                </h1>
+                                <p className="text-gray-400">
+                                    Cole o link da sua planilha Google (publicada na web) para gerar o jogo.
+                                </p>
+                                
+                                <form onSubmit={handleUrlSubmit} className="flex flex-col gap-4">
+                                    <input 
+                                        type="text" 
+                                        name="sheetUrl"
+                                        placeholder="https://docs.google.com/spreadsheets/d/..." 
+                                        className="w-full p-4 rounded-lg bg-gray-800 border border-gray-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none transition-all"
+                                        required
+                                    />
+                                    <button 
+                                        type="submit" 
+                                        disabled={isValidating}
+                                        className={`w-full py-3 px-6 rounded-lg font-bold text-lg shadow-lg transition-all transform hover:-translate-y-1 ${
+                                            isValidating 
+                                            ? 'bg-gray-600 cursor-not-allowed' 
+                                            : 'bg-blue-600 hover:bg-blue-700 hover:shadow-blue-900/50 text-white'
+                                        }`}
+                                    >
+                                        {isValidating ? 'Validando...' : 'Gerar Jogo'}
+                                    </button>
+                                </form>
+
+                                {/* Botão de Link Gerado (Aparece após sucesso) */}
+                                {generatedLink && (
+                                    <div className="mt-6 fade-in p-4 bg-green-900/20 border border-green-500/30 rounded-lg">
+                                        <p className="text-green-400 text-sm mb-3 font-semibold">Jogo gerado com sucesso!</p>
+                                        <button 
+                                            onClick={() => handleCopyLink(generatedLink)}
+                                            className="w-full py-3 px-6 rounded-lg bg-green-600 hover:bg-green-700 text-white font-bold shadow-lg transition-colors flex items-center justify-center gap-2"
+                                        >
+                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3" />
+                                            </svg>
+                                            Copiar link do jogo gerado
+                                        </button>
+                                        <div className={`mt-2 text-sm text-green-400 font-medium transition-opacity duration-300 ${linkCopied ? 'opacity-100' : 'opacity-0'}`}>
+                                            Link copiado para a área de transferência!
+                                        </div>
+                                    </div>
+                                )}
+
+                                <div className="text-left bg-gray-800/50 p-4 rounded text-xs text-gray-500 mt-8 border border-gray-700">
+                                    <p className="font-bold mb-2">Estrutura necessária da planilha:</p>
+                                    <ul className="list-disc list-inside space-y-1">
+                                        <li>Col A: Fase (Número/Texto)</li>
+                                        <li>Col B: Título</li>
+                                        <li>Col C: Link da Imagem</li>
+                                        <li>Col D: Legenda</li>
+                                        <li>Col E: Resposta</li>
+                                    </ul>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* TELA DE INTRODUÇÃO (START SCREEN) */}
+                        {gameState === 'start_screen' && (
+                            <div className="text-center space-y-8 fade-in w-full max-w-xl py-10">
+                                <h1 className="text-4xl md:text-6xl font-extrabold text-white tracking-tight">
+                                    Desafio <span className="text-blue-500">Riddle</span>
+                                </h1>
+                                <div className="bg-gray-800/50 p-6 md:p-8 rounded-xl border border-gray-700 text-lg md:text-xl text-gray-300 leading-relaxed shadow-xl">
+                                    <p>
+                                        Neste desafio, você precisa relacionar o título, a imagem e a legenda que aparecerem para encontrar a resposta correta e seguir para a próxima fase.
+                                    </p>
+                                    <p className="mt-4 font-bold text-white">
+                                        Está preparado?
+                                    </p>
+                                </div>
+                                <button 
+                                    onClick={() => setGameState('playing')}
+                                    className="px-10 py-4 rounded-full bg-blue-600 hover:bg-blue-500 text-white font-bold text-xl uppercase tracking-widest shadow-lg hover:shadow-blue-500/30 transition-all transform hover:-translate-y-1 active:translate-y-0"
+                                >
+                                    Começar
+                                </button>
+                            </div>
+                        )}
+
+                        {/* TELA DE ERRO */}
+                        {gameState === 'error' && (
+                            <div className="text-center space-y-4 fade-in max-w-lg">
+                                <div className="text-red-500 text-6xl">⚠️</div>
+                                <h2 className="text-2xl font-bold">Ocorreu um erro</h2>
+                                <p className="text-red-300 bg-red-900/20 p-4 rounded text-sm break-words">{errorMsg}</p>
+                                <button 
+                                    onClick={() => setGameState('home')}
+                                    className="text-blue-400 hover:text-blue-300 underline"
+                                >
+                                    Voltar para o início
+                                </button>
+                            </div>
+                        )}
+
+                        {/* TELA DE LOADING */}
+                        {gameState === 'loading' && (
+                            <div className="flex flex-col items-center gap-4 fade-in">
+                                <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-500"></div>
+                                <p className="text-gray-400 animate-pulse">Carregando desafio...</p>
+                            </div>
+                        )}
+
+                        {/* TELA DO JOGO (FASES) */}
+                        {gameState === 'playing' && (
+                            <GameLevel 
+                                data={levels[currentLevelIndex]} 
+                                currentIndex={currentLevelIndex}
+                                total={levels.length}
+                                onCorrect={handleCorrectAnswer}
+                            />
+                        )}
+
+                        {/* TELA DE VITÓRIA */}
+                        {gameState === 'won' && (
+                            <div className="text-center space-y-6 fade-in py-10 w-full max-w-md">
+                                <div className="text-6xl mb-4">🏆</div>
+                                <h1 className="text-4xl md:text-5xl font-bold text-yellow-400">
+                                    Parabéns!
+                                </h1>
+                                <p className="text-xl text-gray-300">
+                                    Você concluiu as {levels.length} fases do riddle!
+                                </p>
+                                
+                                <div className="flex flex-col gap-4 mt-8">
+                                    <button 
+                                        onClick={restartGame}
+                                        className="w-full py-3 px-8 rounded-lg bg-green-600 hover:bg-green-700 text-white font-bold text-lg shadow-lg hover:shadow-green-900/50 transition-all transform hover:-translate-y-1"
+                                    >
+                                        Reiniciar Jogo
+                                    </button>
+
+                                    {shareUrl && (
+                                        <div className="flex flex-col items-center gap-2">
+                                            <button 
+                                                onClick={() => handleCopyLink(shareUrl)}
+                                                className="w-full py-3 px-8 rounded-lg bg-gray-800 hover:bg-gray-700 border border-gray-600 text-blue-400 font-bold transition-all flex items-center justify-center gap-2"
+                                            >
+                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+                                                </svg>
+                                                Compartilhar este jogo
+                                            </button>
+                                            
+                                            <div className={`text-sm text-green-400 font-medium transition-opacity duration-300 ${linkCopied ? 'opacity-100' : 'opacity-0'}`}>
+                                                Link copiado!
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    
+                    </main>
+
+                    <Footer />
+                </div>
+            );
+        };
+
+        // --- Componente da Fase Individual ---
+
+        const GameLevel = ({ data, currentIndex, total, onCorrect }) => {
+            const [inputVal, setInputVal] = useState('');
+            const [showError, setShowError] = useState(false);
+            const inputRef = useRef(null);
+
+            // Limpa o estado quando muda de fase
+            useEffect(() => {
+                setInputVal('');
+                setShowError(false);
+                if (inputRef.current) inputRef.current.focus();
+            }, [currentIndex]);
+
+            // Função para normalizar texto (APENAS minusculas e trim)
+            const normalizeString = (str) => {
+                if (!str) return '';
+                return str
+                    .toLowerCase()
+                    .trim();
+            };
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                
+                // Normaliza as respostas para comparação (apenas maiúsculas/minúsculas)
+                const userAnswer = normalizeString(inputVal);
+                const correct = normalizeString(data.resposta);
+
+                if (userAnswer === correct) {
+                    onCorrect();
+                } else {
+                    setShowError(true);
+                    setTimeout(() => setShowError(false), 3000);
+                }
+            };
+
+            return (
+                <div className="w-full max-w-2xl bg-gray-800 rounded-xl shadow-2xl overflow-hidden border border-gray-700 fade-in relative">
+                    
+                    {/* Contador de Fase */}
+                    <div className="absolute top-4 right-4 bg-black/60 backdrop-blur px-3 py-1 rounded-full text-sm font-mono text-blue-300 border border-blue-500/30">
+                        {currentIndex + 1}/{total}
+                    </div>
+
+                    <div className="p-6 md:p-8 flex flex-col items-center text-center space-y-6">
+                        
+                        {/* 4.1 & 4.2 - Número da Fase e Título */}
+                        <div>
+                            <h3 className="text-blue-400 font-bold uppercase tracking-widest text-sm mb-1">
+                                Fase {data.fase}
+                            </h3>
+                            <h2 className="text-3xl font-bold text-white">
+                                {data.titulo}
+                            </h2>
+                        </div>
+
+                        {/* 4.3 - Imagem */}
+                        <div className="w-full flex justify-center bg-gray-900 rounded-lg overflow-hidden border border-gray-700 p-1">
+                            {data.imagem ? (
+                                <img 
+                                    src={data.imagem} 
+                                    alt={data.titulo} 
+                                    className="max-h-[50vh] object-contain w-auto rounded"
+                                    onError={(e) => {e.target.style.display='none'; e.target.parentElement.innerHTML = '<div class="p-10 text-gray-500">Erro ao carregar imagem</div>'}}
+                                />
+                            ) : (
+                                <div className="p-10 text-gray-500 italic">Sem imagem</div>
+                            )}
+                        </div>
+
+                        {/* 4.4 - Legenda (Sem aspas) */}
+                        <p className="text-lg text-gray-300 italic max-w-lg">
+                            {data.legenda}
+                        </p>
+
+                        {/* 4.5 - Input e Botão */}
+                        <form onSubmit={handleSubmit} className="w-full max-w-md relative">
+                            <div className="flex gap-2">
+                                <input 
+                                    ref={inputRef}
+                                    type="text" 
+                                    value={inputVal}
+                                    onChange={(e) => setInputVal(e.target.value)}
+                                    placeholder="Sua resposta..."
+                                    className="flex-grow p-3 rounded bg-gray-900 border border-gray-600 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none text-white transition-all"
+                                    autoComplete="off"
+                                />
+                                <button 
+                                    type="submit" 
+                                    className="bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-3 rounded transition-colors uppercase tracking-wider text-sm"
+                                >
+                                    Enviar
+                                </button>
+                            </div>
+                            
+                            {/* Mensagem de Erro Flutuante */}
+                            <div className={`mt-2 h-6 transition-opacity duration-300 ${showError ? 'opacity-100' : 'opacity-0'}`}>
+                                <p className="text-red-500 font-semibold text-sm">
+                                    Resposta incorreta
+                                </p>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
